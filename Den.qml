@@ -380,11 +380,11 @@ BarWidget {
   property real grabOffX: 0
   property real grabOffY: 0
   readonly property real dragThreshold: Style.space(6)
-  readonly property real tileSize: Style.space(32)
+  readonly property real tileSize: Style.bar && Style.bar.iconSlot ? Style.bar.iconSlot : Style.space(27)
   readonly property real barIconSize: Style.bar && Style.bar.iconSize ? Style.bar.iconSize : Style.space(12)
   readonly property real barIconFont: Style.bar && Style.bar.iconFont ? Style.bar.iconFont : Style.space(13)
   readonly property real barIconCanvas: Style.bar && Style.bar.iconCanvas ? Style.bar.iconCanvas : Style.space(16)
-  readonly property real gridSpacing: Style.space(6)
+  readonly property real gridSpacing: Style.space(2)
   readonly property real ejectStripHeight: Style.space(34)
   readonly property int denTileCount: trayOverflowItems.length + hiddenIds.length
 
