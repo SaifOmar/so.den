@@ -381,6 +381,9 @@ BarWidget {
   property real grabOffY: 0
   readonly property real dragThreshold: Style.space(6)
   readonly property real tileSize: Style.space(32)
+  readonly property real barIconSize: Style.bar && Style.bar.iconSize ? Style.bar.iconSize : Style.space(12)
+  readonly property real barIconFont: Style.bar && Style.bar.iconFont ? Style.bar.iconFont : Style.space(13)
+  readonly property real barIconCanvas: Style.bar && Style.bar.iconCanvas ? Style.bar.iconCanvas : Style.space(16)
   readonly property real gridSpacing: Style.space(6)
   readonly property real ejectStripHeight: Style.space(34)
   readonly property int denTileCount: trayOverflowItems.length + hiddenIds.length
@@ -1824,8 +1827,8 @@ BarWidget {
 
     TrayIcon {
       anchors.centerIn: parent
-      width: Style.space(19)
-      height: Style.space(19)
+      width: root.barIconSize
+      height: root.barIconSize
       icon: face.faceItem ? face.faceItem.icon : ""
       visible: face.faceKind === "tray"
     }
@@ -1833,8 +1836,8 @@ BarWidget {
     Image {
       visible: face.faceKind === "plugin" && face.faceInfo && face.faceInfo.kind === "image"
       anchors.centerIn: parent
-      width: Style.space(20)
-      height: Style.space(20)
+      width: root.barIconSize
+      height: root.barIconSize
       fillMode: Image.PreserveAspectFit
       sourceSize.width: Math.round(width * Screen.devicePixelRatio)
       sourceSize.height: Math.round(height * Screen.devicePixelRatio)
@@ -1851,14 +1854,14 @@ BarWidget {
       text: face.faceInfo && face.faceInfo.kind === "glyph" ? String(face.faceInfo.value || "") : ""
       color: root.foreground
       font.family: root.fontFamily
-      font.pixelSize: Math.round(root.tileSize * 0.56)
+      font.pixelSize: root.barIconFont
     }
 
     Rectangle {
       visible: face.faceKind === "plugin" && face.faceInfo && face.faceInfo.kind === "letter"
       anchors.centerIn: parent
-      width: Style.space(24)
-      height: Style.space(24)
+      width: root.barIconCanvas
+      height: root.barIconCanvas
       radius: width / 2
       color: Util.alpha(Commons.Color.accent, 0.32)
 
@@ -1868,7 +1871,7 @@ BarWidget {
         text: face.faceInfo && face.faceInfo.kind === "letter" ? String(face.faceInfo.value || "?") : "?"
         color: root.foreground
         font.family: root.fontFamily
-        font.pixelSize: Math.round(root.tileSize * 0.38)
+        font.pixelSize: Math.max(8, Math.round(root.barIconCanvas * 0.58))
         font.bold: true
       }
     }
@@ -2012,8 +2015,8 @@ BarWidget {
     tooltipText: root.trayTooltip(modelData)
     iconComponent: Component {
       TrayIcon {
-        width: Style.space(12)
-        height: Style.space(12)
+        width: root.barIconSize
+        height: root.barIconSize
         icon: attentionButton.modelData.icon
       }
     }
