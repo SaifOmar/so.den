@@ -7,6 +7,7 @@ PluginBarApi {
   id: api
   required property var host
   required property var widget
+  required property var denOwner
 
   _showTooltip: (target, text) => host.showTooltip(target, text)
   _hideTooltip: target => host.hideTooltip(target)
@@ -14,6 +15,8 @@ PluginBarApi {
   _unregisterClickTarget: target => host.unregisterPluginClickTarget(pluginId, target)
   _requestPopout: owner => host.requestPluginPopout(pluginId, owner)
   _releasePopout: owner => host.releasePluginPopout(pluginId, owner)
+  _notePopoutCard: card => host.notePopoutCard(card)
+  _popoutCardFor: owner => host.popoutCardFor(denOwner || owner)
   _switchPanelFrom: (owner, direction) => host.switchPanelFrom(owner, direction)
   _targetBelongsToWindow: (target, window) => host.targetBelongsToWindow(target, window)
   _moduleWidgets: requestedId => requestedId === moduleName && widget ? [widget] : []

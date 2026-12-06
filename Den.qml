@@ -63,7 +63,7 @@ BarWidget {
     // pluginBarApiFor() would be pruned on the next visible layout change.
     slot.ownedBarApi = drawerBarApiComponent.createObject(slot, {
       host: host, widget: widget, pluginId: id, moduleName: id,
-      shell: host.shell.pluginShellForId(id)
+      shell: host.shell.pluginShellForId(id), denOwner: root
     })
     return slot.ownedBarApi
   }
@@ -374,6 +374,7 @@ BarWidget {
   property string dragKind: ""
   property string dragId: ""
   property bool dragActive: false
+  property int selectedIndex: -1
   property bool ejectArmed: false
   property real dragGhostX: 0
   property real dragGhostY: 0
@@ -382,7 +383,7 @@ BarWidget {
   readonly property real dragThreshold: Style.space(6)
   readonly property real tileSize: Style.space(32)
   readonly property real gridSpacing: Style.space(6)
-  readonly property real ejectStripHeight: Style.space(34)
+  readonly property real ejectStripHeight: Style.space(26)
   readonly property int denTileCount: trayOverflowItems.length + hiddenIds.length
 
   // Card body height follows tile rows. Deterministic from tile count +
@@ -419,21 +420,17 @@ BarWidget {
   // the card, grid cap and body reveal animate together.
   Behavior on popupWidth {
     enabled: !root.resizeAxis
-    NumberAnimation { duration: 80; easing.type: Easing.OutCubic }
+    NumberAnimation { duration: Style.duration(80); easing.type: Easing.OutCubic }
   }
   Behavior on popupHeight {
     enabled: !root.resizeAxis
-    NumberAnimation { duration: 80; easing.type: Easing.OutCubic }
+    NumberAnimation { duration: Style.duration(80); easing.type: Easing.OutCubic }
   }
 
   // Clamp range (space units).
   readonly property real popupMinSize: 120
   readonly property real popupMaxSize: 600
 
-  // Window chrome around the tile body, in px: PopupCard's padding on both
-  // sides plus its border. Deliberately generous — over-estimating only
-  // leaves a couple of spare pixels inside the window, under-estimating would
-  // let the grid clip against the card's rounded corners.
   readonly property real popupInsetPx: menuPopup.padding * 2
     + Style.space(2) * 2 + 2
 
@@ -477,13 +474,6 @@ BarWidget {
 
   // --- edge resize -----------------------------------------------------------
   //
-  // Screen-space cursor tracking via hyprctl cursorpos. PopupCard centers on
-  // anchorItem, so local mouse coords are fundamentally unstable during resize
-  // (the window shifts on every size change). Absolute screen-space deltas
-  // from a captured baseline eliminate this feedback loop entirely.
-  //
-  // The polling lives at root level (single shared Process + Timer) for
-  // minimal overhead — per-edge Processes would each pay fork+exec cost.
   property string resizeAxis: "" // "", "w", "h", "wh"
   property real resizeStartW: 0  // space units at baseline capture
   property real resizeStartH: 0
@@ -491,17 +481,24 @@ BarWidget {
   property real resizeHSign: 0
   property real resizeScreenX0: 0
   property real resizeScreenY0: 0
-  property bool resizeBaselineReady: false
 
   readonly property string barPos: root.hostBar ? String(root.hostBar.position || "top") : "top"
 
-  function resizeBegin(axis, wSign, hSign) {
+  function resizeBegin(axis, wSign, hSign, screenX, screenY) {
     if (root.resizeAxis) return
     root.resizeAxis = axis
     root.resizeWSign = wSign
     root.resizeHSign = hSign
-    root.resizeBaselineReady = false
-    if (!resizePollProc.running) resizePollProc.running = true
+    root.resizeScreenX0 = screenX
+    root.resizeScreenY0 = screenY
+    root.resizeStartW = root.popupWidth
+    root.resizeStartH = root.popupHeight
+  }
+
+  function resizePointerMove(screenX, screenY) {
+    if (!root.resizeAxis) return
+    root.resizeMove((screenX - root.resizeScreenX0) * root.resizeWSign,
+      (screenY - root.resizeScreenY0) * root.resizeHSign)
   }
 
   function resizeMove(dxPx, dyPx) {
@@ -534,44 +531,6 @@ BarWidget {
       var snappedH = root.snapHeightToRows(root.rowsForUnits(root.popupHeight))
       root.popupHeight = snappedH
       root.persistSetting("popupMaxHeight", Math.round(snappedH))
-    }
-  }
-
-  Timer {
-    id: resizePollTimer
-    interval: 8
-    repeat: true
-    running: !!root.resizeAxis
-    onTriggered: {
-      if (resizePollProc.running) return
-      resizePollProc.running = true
-    }
-  }
-
-  Process {
-    id: resizePollProc
-    command: ["hyprctl", "cursorpos"]
-    stdout: StdioCollector { id: resizePollStdout; waitForEnd: true }
-    stderr: StdioCollector {}
-    onExited: {
-      if (!root.resizeAxis) return
-      var match = /(-?\d+)\D+(-?\d+)/.exec(String(resizePollStdout.text || ""))
-      if (!match) return
-      var sx = Number(match[1])
-      var sy = Number(match[2])
-
-      if (!root.resizeBaselineReady) {
-        root.resizeScreenX0 = sx
-        root.resizeScreenY0 = sy
-        root.resizeStartW = root.popupWidth
-        root.resizeStartH = root.popupHeight
-        root.resizeBaselineReady = true
-        return
-      }
-
-      var dxPx = (sx - root.resizeScreenX0) * root.resizeWSign
-      var dyPx = (sy - root.resizeScreenY0) * root.resizeHSign
-      root.resizeMove(dxPx, dyPx)
     }
   }
 
@@ -608,13 +567,12 @@ BarWidget {
     root.dragActive = true
     root.ejectArmed = false
     root.trackDrag(handle, mx, my)
-    if (kind === "plugin" && !monitorsProcess.running) monitorsProcess.running = true
   }
 
   function trackDrag(handle, mx, my) {
     var popPoint
     try {
-      popPoint = menuPopup.mapFromItem(handle, mx, my)
+      popPoint = keyCatcher.mapFromItem(handle, mx, my)
     } catch (e) {
       return
     }
@@ -627,11 +585,18 @@ BarWidget {
     root.trackDrag(handle, mx, my)
     var popPoint
     try {
-      popPoint = menuPopup.mapFromItem(handle, mx, my)
+      popPoint = keyCatcher.mapFromItem(handle, mx, my)
     } catch (e) {
       return
     }
     root.updateEject(popPoint)
+    if (root.dragKind === "plugin") {
+      try {
+        var screenPoint = handle.mapToItem(null, mx, my)
+        root.updateBarDropTarget(screenPoint.x, screenPoint.y)
+      } catch (e) {
+      }
+    }
     if (root.ejectArmed) {
       root.reorderTargetKey = ""
       root.reorderAfter = false
@@ -639,7 +604,7 @@ BarWidget {
     }
     var rp
     try {
-      rp = bodyContent.mapFromItem(menuPopup, popPoint.x, popPoint.y)
+      rp = bodyContent.mapFromItem(handle, mx, my)
     } catch (e) {
       return
     }
@@ -647,12 +612,13 @@ BarWidget {
   }
 
   function updateEject(p) {
-    var isVertical = root.hostBar && (root.hostBar.position === "left" || root.hostBar.position === "right")
-    if (isVertical)
-      root.ejectArmed = p.x <= root.ejectStripHeight || p.x < 0
-    else
-      root.ejectArmed = (p.x >= -8 && p.x <= menuPopup.width + 8)
-        && (p.y <= root.ejectStripHeight + 4 || p.y < 0)
+    var pos = root.barPos
+    var overFooter = p.x >= -8 && p.x <= keyCatcher.width + 8 && p.y >= footerRow.y - Style.space(2)
+    var pastBarEdge = pos === "bottom" ? p.y > keyCatcher.height
+      : pos === "left" ? p.x < 0
+      : pos === "right" ? p.x > keyCatcher.width
+      : p.y < 0
+    root.ejectArmed = overFooter || pastBarEdge
   }
 
   // Live bar drop target while dragging a plugin tile: { region, anchorName,
@@ -823,69 +789,10 @@ BarWidget {
   }
 
   // --- drag-out engine (plugins only) ------------------------------------------
-  //
-  // hyprctl gives the cursor in global layout coordinates; windowScreenPoint
-  // produces screen-local ones. A one-shot monitors fetch maps our screen's
-  // global origin so both spaces line up. Single-monitor setups simply get a
-  // zero offset.
 
-  property var monitorCache: []
-
-  Process {
-    id: monitorsProcess
-    command: ["hyprctl", "-j", "monitors"]
-    stdout: StdioCollector { id: monitorsStdout; waitForEnd: true }
-    stderr: StdioCollector {}
-    onExited: {
-      try {
-        var parsed = JSON.parse(String(monitorsStdout.text || "[]"))
-        root.monitorCache = Array.isArray(parsed) ? parsed : []
-      } catch (e) {
-        root.monitorCache = []
-      }
-    }
-  }
-
-  function monitorOffsetFor(screen) {
-    var name = screen && String(screen.name || "") ? String(screen.name) : ""
-    for (var i = 0; i < root.monitorCache.length; i++) {
-      if (String(root.monitorCache[i].name || "") === name)
-        return { x: Number(root.monitorCache[i].x) || 0, y: Number(root.monitorCache[i].y) || 0 }
-    }
-    return { x: 0, y: 0 }
-  }
-
-  Timer {
-    id: cursorPollTimer
-    interval: 70
-    repeat: true
-    running: root.dragActive && root.dragKind === "plugin"
-    onTriggered: {
-      if (cursorPosProcess.running) return
-      cursorPosProcess.running = true
-    }
-  }
-
-  Process {
-    id: cursorPosProcess
-    command: ["hyprctl", "cursorpos"]
-    stdout: StdioCollector { id: cursorStdout; waitForEnd: true }
-    stderr: StdioCollector {}
-    onExited: {
-      if (!root.dragActive || root.dragKind !== "plugin") return
-      // Output format: "<x>, <y>"
-      var match = /(-?\d+)\D+(-?\d+)/.exec(String(cursorStdout.text || ""))
-      if (!match) return
-      root.updateBarDropTarget(Number(match[1]), Number(match[2]))
-    }
-  }
-
-  function updateBarDropTarget(globalX, globalY) {
+  function updateBarDropTarget(lx, ly) {
     var win = button.QsWindow ? button.QsWindow.window : null
     if (!root.hostBar || !win) return
-    var off = root.monitorOffsetFor(win.screen)
-    var lx = globalX - off.x
-    var ly = globalY - off.y
 
     var origin
     try {
@@ -977,30 +884,27 @@ BarWidget {
       return
     }
 
-    // The open card itself. Bar drags hold the pointer grab, so hover handlers
-    // on the popup never fire — compare scene coordinates against the card's
-    // real anchored rectangle instead (anchor.rect lives in the same bar-window
-    // space as barDragSceneX/Y).
     if (!root.menuOpen) {
       root.extOverZone = false
       return
     }
+    var win = button.QsWindow ? button.QsWindow.window : null
+    var sx = x
+    var sy = y
+    if (win && typeof root.hostBar.windowScreenPoint === "function") {
+      try {
+        var sp = root.hostBar.windowScreenPoint({ x: x, y: y }, win)
+        sx = sp.x
+        sy = sp.y
+      } catch (e2) {
+      }
+    }
     var cw = menuPopup.contentWidth
-    var ch = menuPopup.height
-    var cardX = null
-    var cardY = null
-    try {
-      cardX = Number(menuPopup.anchor.rect.x)
-      cardY = Number(menuPopup.anchor.rect.y)
-    } catch (e2) {
-      cardX = null
-    }
-    if (isNaN(cardX) || isNaN(cardY)) {
-      root.extOverZone = false
-      return
-    }
-    root.extOverZone = x >= cardX && x <= cardX + cw && y >= cardY - Style.space(4)
-      && y <= cardY + ch
+    var ch = menuPopup.drawnHeight
+    var cardX = menuPopup.cardOrigin.x
+    var cardY = menuPopup.cardOrigin.y
+    root.extOverZone = sx >= cardX && sx <= cardX + cw && sy >= cardY - Style.space(4)
+      && sy <= cardY + ch
   }
 
   Connections {
@@ -1082,8 +986,8 @@ BarWidget {
     if (!inst) return null
     var queue = [inst]
     var best = null
-    while (queue.length > 0 && (!best || best.tier > 0)) {
-      var item = queue.shift()
+    for (var qi = 0; qi < queue.length && (!best || best.tier > 0); qi++) {
+      var item = queue[qi]
       if (!item || typeof item !== "object") continue
       var props = ["text", "iconText", "glyph", "icon"]
       for (var p = 0; p < props.length; p++) {
@@ -1172,11 +1076,38 @@ BarWidget {
       if (root.isGlyphString(declared)) return { kind: "glyph", value: declared }
       return { kind: "image", value: root.absoluteIconPath(id, declared) }
     }
-    var extracted = root.findGlyphBFS(root.mountedItem(id))
-    if (extracted) return { kind: "glyph", value: extracted }
+    var cached = root.iconCache[String(id || "")]
+    if (cached) return cached
     var guessed = root.builtinGlyphFor(id, root.displayName(id))
     if (guessed) return { kind: "glyph", value: guessed }
     return { kind: "letter", value: root.avatarLetter(root.displayName(id)) }
+  }
+
+  property var iconCache: ({})
+
+  function computePluginIcon(key, item) {
+    var extracted = root.findGlyphBFS(item || root.mountedItem(key))
+    if (extracted) return { kind: "glyph", value: extracted }
+    var guessed = root.builtinGlyphFor(key, root.displayName(key))
+    if (guessed) return { kind: "glyph", value: guessed }
+    return { kind: "letter", value: root.avatarLetter(root.displayName(key)) }
+  }
+
+  function refreshPluginIcon(id, item) {
+    var key = String(id || "")
+    if (!key) return
+    var next = Object.assign({}, root.iconCache)
+    next[key] = root.computePluginIcon(key, item)
+    root.iconCache = next
+  }
+
+  function refreshAllPluginIcons() {
+    var next = Object.assign({}, root.iconCache)
+    for (var i = 0; i < root.hiddenIds.length; i++) {
+      var key = String(root.hiddenIds[i] || "")
+      if (key) next[key] = root.computePluginIcon(key, null)
+    }
+    root.iconCache = next
   }
 
   // Bumped whenever the card opens so dynamic glyphs (mute states, VPN icons)
@@ -1192,8 +1123,10 @@ BarWidget {
     root.tileDragCancel()
     root.resizeEnd(false)
     root.hoveredTileLabel = ""
+    root.selectedIndex = -1
     if (root.trayMenuMode) root.closeTrayMenu()
     root.iconRevision++
+    root.refreshAllPluginIcons()
     // Land on the tile grid even if shell.json holds an off-grid size; the
     // persisted values are only rewritten by an actual resize gesture.
     root.popupWidth = root.snapWidthToCols(root.colsForUnits(root.popupWidth))
@@ -1209,6 +1142,15 @@ BarWidget {
     root.menuOpen = false
     root.refreshMountedSettings()
     root.manageRevision++
+    root.selectedIndex = -1
+  }
+
+  property bool popoutSwitchClosing: false
+
+  function closeForPopoutSwitch() {
+    root.popoutSwitchClosing = true
+    root.close()
+    Qt.callLater(function() { root.popoutSwitchClosing = false })
   }
 
   // Kept as the cheap "config changed" tick used by the live-config readers.
@@ -1226,6 +1168,24 @@ BarWidget {
     ? (bar && bar.position === "left" ? "\uf054" : "\uf053")
     : (bar && bar.position === "bottom" ? "\uf077" : "\uf078")
 
+  ListModel { id: hiddenSlotModel }
+
+  function syncHiddenSlots() {
+    var ids = root.configuredIds || []
+    var wanted = {}
+    for (var i = 0; i < ids.length; i++) wanted[ids[i]] = true
+    for (var r = hiddenSlotModel.count - 1; r >= 0; r--) {
+      if (!wanted[hiddenSlotModel.get(r).widgetId]) hiddenSlotModel.remove(r)
+    }
+    var present = {}
+    for (var p = 0; p < hiddenSlotModel.count; p++) present[hiddenSlotModel.get(p).widgetId] = true
+    for (var a = 0; a < ids.length; a++) {
+      if (!present[ids[a]]) hiddenSlotModel.append({ widgetId: ids[a] })
+    }
+  }
+
+  onConfiguredIdsChanged: root.syncHiddenSlots()
+
   // Invisible host at the button's spot: tucked-away plugins stay mounted here
   // so their services keep running and their panels can be toggled anchored
   // under the drawer.
@@ -1238,9 +1198,7 @@ BarWidget {
     visible: false
 
     Repeater {
-      // Registry changes must not rebuild all surviving drawer widgets.
-      // Keep configured slots stable; each Loader tracks its own component.
-      model: root.configuredIds
+      model: hiddenSlotModel
       DrawerWidget {}
     }
   }
@@ -1272,9 +1230,13 @@ BarWidget {
       bar: root.hostBar
       scale: root.extOverZone ? 1.18 : 1.0
       Behavior on scale {
-        NumberAnimation { duration: 120; easing.type: Easing.OutCubic }
+        NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
       }
       text: root.chevronGlyph
+      textRotation: root.menuOpen ? 180 : 0
+      Behavior on textRotation {
+        NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+      }
       tooltipText: "Den"
       onPressed: function(b) {
         if (b !== Qt.LeftButton) return
@@ -1303,6 +1265,7 @@ BarWidget {
     var m = root.mountedMap
     m[id] = item
     root.mountedMap = m
+    root.refreshPluginIcon(id, item)
   }
 
   function unregisterMounted(id) {
@@ -1315,24 +1278,8 @@ BarWidget {
     return root.mountedMap[id]
   }
 
-  // Closing the card first and opening the widget panel on the next tick keeps
-  // the two popups' HyprlandFocusGrabs from overlapping — otherwise a panel
-  // can open and instantly lose its grab.
-  property string pendingPanelId: ""
-
-  Timer {
-    id: panelOpenTimer
-    interval: 160
-    onTriggered: root.openWidgetNow(root.pendingPanelId)
-  }
-
   function openWidget(id) {
-    root.pendingPanelId = String(id || "")
-    root.menuOpen = false
-    panelOpenTimer.restart()
-  }
-
-  function openWidgetNow(id) {
+    id = String(id || "")
     var w = root.mountedItem(id)
     if (w) {
       var toggled = false
@@ -1358,14 +1305,14 @@ BarWidget {
         root.hostBar.shell.toggle(id, "{}")
       }
     }
+    if (root.menuOpen) root.close()
   }
 
   component DrawerWidget: Item {
     id: slot
     required property int index
-    required property var modelData
+    required property string widgetId
     property var ownedBarApi: null
-    readonly property string widgetId: String(modelData || "")
     readonly property var registryEntry: root.registryWidgets[widgetId] || null
     readonly property var component: registryEntry ? registryEntry.component : null
     readonly property string entryUrl: {
@@ -1396,6 +1343,7 @@ BarWidget {
     Loader {
       id: loader
       anchors.fill: parent
+      asynchronous: true
       onItemChanged: {
         if (!item) {
           root.unregisterMounted(slot.widgetId)
@@ -1438,7 +1386,13 @@ BarWidget {
     preventStealing: true
 
     onPressed: function(mouse) {
-      root.resizeBegin(edge.axis, edge.wSign, edge.hSign)
+      var p = edge.mapToItem(null, mouse.x, mouse.y)
+      root.resizeBegin(edge.axis, edge.wSign, edge.hSign, p.x, p.y)
+    }
+    onPositionChanged: function(mouse) {
+      if (!pressed) return
+      var p = edge.mapToItem(null, mouse.x, mouse.y)
+      root.resizePointerMove(p.x, p.y)
     }
     onReleased: root.resizeEnd(true)
     onCanceled: root.resizeEnd(false)
@@ -1452,19 +1406,20 @@ BarWidget {
       color: Util.alpha(Commons.Color.accent, edge.pressed ? 0.70 : 0.32)
       opacity: edge.containsMouse || edge.pressed ? 1 : 0
       Behavior on opacity {
-        NumberAnimation { duration: 120; easing.type: Easing.OutCubic }
+        NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
       }
     }
   }
 
   // --- dropdown card -----------------------------------------------------------
 
-  PopupCard {
+  KeyboardPanel {
     id: menuPopup
     anchorItem: button
     owner: root
     bar: root.hostBar
     open: root.menuOpen
+    focusTarget: keyCatcher
     // Tighter than the shell default (14): the tile grid should hug the card.
     padding: Style.space(3)
     // Click-away dismissal routes through owner.close(), but a lost release
@@ -1483,32 +1438,20 @@ BarWidget {
     contentHeight: menuPopup.fittedContentHeight(
       (headerRow.visible ? headerRow.height + menuColumn.spacing : 0)
       + bodyFlick.height
-      + menuColumn.spacing
-      + footerRow.height,
+      + (footerRow.visible ? menuColumn.spacing + footerRow.height : 0),
       root.popupHeightPx)
 
-    Rectangle {
-      id: ejectStrip
-      z: 30
-      anchors.top: parent.top
-      anchors.left: parent.left
-      anchors.right: parent.right
-      height: root.ejectStripHeight
-      radius: Math.max(2, Style.cornerRadius)
-      color: Util.alpha(Commons.Color.accent, root.ejectArmed ? 0.40 : 0.14)
-      border.width: root.ejectArmed ? 1.5 : 1
-      border.color: Commons.Color.accent
-      visible: root.dragActive
-
-      Text {
-        anchors.centerIn: parent
-        text: root.ejectArmed ? "Release to show" : "Drop here to show on bar"
-        color: root.foreground
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.bodySmall
-        font.bold: root.ejectArmed
+    PanelKeyCatcher {
+      id: keyCatcher
+      anchors.fill: parent
+      onCloseRequested: {
+        if (root.trayMenuMode) {
+          if (root.submenuDepth > 0) root.leaveSubmenu()
+          else root.closeTrayMenu()
+        } else root.close()
       }
-    }
+      onMoveRequested: function(dx, dy) { root.moveKeyboardSelection(dx, dy) }
+      onActivateRequested: root.activateKeyboardSelection()
 
     // --- edge resize handles -------------------------------------------------
     // All four edges and four corners. Each edge declares its own growth
@@ -1635,51 +1578,95 @@ BarWidget {
       Item {
         id: headerRow
         width: menuColumn.width
-        // Wayfinding row for the app-menu view only; collapsed in the idle
-        // grid view so tiles start right under the card's top edge (Column
-        // drops invisible children — and their spacing — from the layout).
         visible: root.trayMenuMode
-        height: root.trayMenuMode ? 20 : 0
-        implicitHeight: 20
+        height: root.trayMenuMode ? Style.space(28) : 0
+        implicitHeight: Style.space(28)
 
-        Button {
+        Rectangle {
           id: backBtn
           visible: root.trayMenuMode
           anchors.verticalCenter: parent.verticalCenter
+          anchors.verticalCenterOffset: -Style.space(2)
           anchors.left: parent.left
-          text: "\u2039 Back"
-          foreground: root.foreground
-          horizontalPadding: 8
-          verticalPadding: 2
-          fontSize: Style.font.bodySmall
-          onClicked: {
-            if (root.menuLevelSettling) return
-            if (root.submenuDepth > 0) {
-              bodyFlick.contentY = 0
-              root.leaveSubmenu()
-            } else {
-              root.closeTrayMenu()
+          width: backBtnText.implicitWidth + Style.space(12)
+          height: Style.space(22)
+          radius: Math.max(3, Style.cornerRadius)
+          color: backBtnMouse.containsMouse ? Style.hoverFillFor(root.foreground, root.foreground) : "transparent"
+          Behavior on color { ColorAnimation { duration: Style.duration(80) } }
+
+          Text {
+            id: backBtnText
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: "\u2039 Back"
+            color: backBtnMouse.containsMouse ? root.foreground : Qt.darker(root.foreground, 1.2)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          MouseArea {
+            id: backBtnMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+              if (root.menuLevelSettling) return
+              if (root.submenuDepth > 0) {
+                bodyFlick.contentY = 0
+                root.leaveSubmenu()
+              } else {
+                root.closeTrayMenu()
+              }
             }
           }
         }
 
-        Text {
-          id: titleText
-          // Idle grid shows no title — the tile count lives bottom-right. The
-          // name here is only the menu view's wayfinding (which app you're in).
+        Item {
+          id: titleRow
           visible: root.trayMenuMode
-          anchors.verticalCenter: parent.verticalCenter
-          anchors.left: backBtn.visible ? backBtn.right : parent.left
-          anchors.leftMargin: backBtn.visible ? Style.space(8) : 0
+          anchors.verticalCenter: backBtn.verticalCenter
+          anchors.left: backBtn.right
+          anchors.leftMargin: Style.space(8)
           anchors.right: parent.right
-          anchors.rightMargin: Style.space(8)
-          elide: Text.ElideRight
-          textFormat: Text.PlainText
-          text: root.submenuDepth > 0 ? root.currentTitle : root.activeTrayName
-          color: root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.body
-          font.bold: true
+          anchors.rightMargin: Style.space(6)
+          height: Style.space(22)
+
+          Text {
+            id: titleText
+            visible: root.trayMenuMode
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(implicitWidth, Math.max(0, titleRow.width - (headerIcon.visible ? headerIcon.width + Style.space(5) : 0)))
+            horizontalAlignment: Text.AlignRight
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            text: root.submenuDepth > 0 ? root.currentTitle : root.activeTrayName
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+          }
+
+          TrayIcon {
+            id: headerIcon
+            visible: root.trayMenuMode && root.submenuDepth === 0 && !!root.activeTrayItem
+            anchors.right: titleText.left
+            anchors.rightMargin: Style.space(5)
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.space(14)
+            height: Style.space(14)
+            icon: root.activeTrayItem ? root.activeTrayItem.icon : ""
+          }
+        }
+
+        Rectangle {
+          visible: root.trayMenuMode
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          height: 1
+          color: Commons.Color.popups.border
+          opacity: 0.35
         }
       }
 
@@ -1709,7 +1696,16 @@ BarWidget {
         // Icon-grid view.
         Column {
           id: gridCol
-          visible: !root.trayMenuMode
+          enabled: !root.trayMenuMode
+          visible: opacity > 0
+          opacity: root.trayMenuMode ? 0 : 1
+          x: root.trayMenuMode ? -Style.space(8) : 0
+          Behavior on opacity {
+            NumberAnimation { duration: Style.duration(150); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+          }
+          Behavior on x {
+            NumberAnimation { duration: Style.duration(150); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+          }
           width: bodyFlick.width
           spacing: 0
 
@@ -1717,6 +1713,9 @@ BarWidget {
             id: bodyContent
             width: gridCol.width
             spacing: root.gridSpacing
+            move: Transition {
+              NumberAnimation { properties: "x,y"; duration: Style.duration(160); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+            }
 
             Repeater {
               model: root.trayOverflowItems
@@ -1747,7 +1746,16 @@ BarWidget {
         // menu is opened, submenus drill down in place.
         Column {
           id: menuCol
-          visible: root.trayMenuMode
+          enabled: root.trayMenuMode
+          visible: opacity > 0
+          opacity: root.trayMenuMode ? 1 : 0
+          x: root.trayMenuMode ? 0 : Style.space(8)
+          Behavior on opacity {
+            NumberAnimation { duration: Style.duration(150); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+          }
+          Behavior on x {
+            NumberAnimation { duration: Style.duration(150); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+          }
           width: bodyFlick.width
           spacing: 0
 
@@ -1756,36 +1764,13 @@ BarWidget {
             TrayMenuRow {}
           }
         }
-
-        // Free-floating ghost: follows the cursor loosely while dragging.
-        Rectangle {
-          id: dragGhost
-          visible: root.dragActive
-          z: 25
-          x: root.dragGhostX
-          y: root.dragGhostY
-          width: root.tileSize
-          height: root.tileSize
-          radius: Math.max(4, Style.cornerRadius)
-          color: Util.alpha(Commons.Color.accent, 0.30)
-          border.width: 1.5
-          border.color: Commons.Color.accent
-          opacity: root.ejectArmed ? 0.75 : 0.95
-
-          TileFace {
-            id: ghostFace
-            anchors.fill: parent
-            faceKind: root.dragKind
-            faceItem: root.dragKind === "tray" ? root.trayItemById(root.dragId) : null
-            faceInfo: root.dragKind === "plugin" ? root.resolvePluginIcon(root.dragId) : null
-          }
-        }
       }
 
       Item {
         id: footerRow
+        visible: !root.trayMenuMode
         width: menuColumn.width
-        height: Style.space(16)
+        height: root.trayMenuMode ? 0 : Style.space(22)
 
         Text {
           id: footerLabel
@@ -1798,20 +1783,12 @@ BarWidget {
           horizontalAlignment: Text.AlignHCenter
           elide: Text.ElideRight
           textFormat: Text.PlainText
-          text: {
-            if (root.dragActive && root.dragKind === "plugin") {
-              var t = root.barDropTarget
-              if (t) return (t.after ? "after " : "before ") + root.displayName(String(t.anchorName))
-              if (root.ejectArmed) return "Release for end of bar"
-            }
-            if (root.dragActive && root.dragKind === "tray" && root.ejectArmed)
-              return "Release to pin on bar"
-            if (root.dragActive && root.reorderTargetKey) return "Move here"
-            return root.hoveredTileLabel
-          }
+          text: root.hoveredTileLabel
           color: Qt.darker(root.foreground, 1.35)
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
+          opacity: root.dragActive ? 0 : 1
+          Behavior on opacity { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
         }
 
         Text {
@@ -1827,13 +1804,185 @@ BarWidget {
           color: Qt.darker(root.foreground, 1.5)
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
+          opacity: root.dragActive ? 0 : 1
+          Behavior on opacity { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+        }
+
+        Rectangle {
+          id: ejectStrip
+          anchors.fill: parent
+          radius: Math.max(3, Style.cornerRadius)
+          color: Util.alpha(Commons.Color.accent, root.ejectArmed || root.barDropTarget ? 0.36 : 0.14)
+          border.width: root.ejectArmed || root.barDropTarget ? 1.5 : 1
+          border.color: Commons.Color.accent
+          opacity: root.dragActive ? 1 : 0
+          visible: opacity > 0
+          Behavior on opacity { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+          Behavior on color { ColorAnimation { duration: Style.duration(100) } }
+
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: Style.space(6)
+            anchors.rightMargin: Style.space(6)
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            text: {
+              if (root.dragKind === "plugin") {
+                var t = root.barDropTarget
+                if (t) return (t.after ? "After " : "Before ") + root.displayName(String(t.anchorName))
+                if (root.ejectArmed) return "Release to show on bar"
+              }
+              if (root.dragKind === "tray" && root.ejectArmed) return "Release to pin on bar"
+              if (root.reorderTargetKey) return "Move here"
+              return "Drop here or drag to bar"
+            }
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: root.ejectArmed || !!root.barDropTarget
+          }
         }
       }
+    }
+
+    EdgeMist {
+      z: 20
+      x: menuColumn.x + bodyFlick.x
+      y: menuColumn.y + bodyFlick.y
+      width: bodyFlick.width
+      height: Style.space(18)
+      tint: Commons.Color.popups.background
+      opacity: bodyFlick.contentY > 2 ? 1 : 0
+      visible: opacity > 0
+      Behavior on opacity { NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
+    }
+
+    EdgeMist {
+      z: 20
+      edge: "bottom"
+      x: menuColumn.x + bodyFlick.x
+      y: menuColumn.y + bodyFlick.y + bodyFlick.height - height
+      width: bodyFlick.width
+      height: Style.space(18)
+      tint: Commons.Color.popups.background
+      opacity: bodyFlick.contentHeight > bodyFlick.height && bodyFlick.contentY + bodyFlick.height < bodyFlick.contentHeight - 2 ? 1 : 0
+      visible: opacity > 0
+      Behavior on opacity { NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
+    }
+
+    Rectangle {
+      id: dragGhost
+      visible: root.dragActive
+      z: 35
+      x: root.dragGhostX
+      y: root.dragGhostY
+      width: root.tileSize
+      height: root.tileSize
+      radius: Math.max(4, Style.cornerRadius)
+      color: Util.alpha(Commons.Color.accent, 0.30)
+      border.width: 1.5
+      border.color: Commons.Color.accent
+      opacity: root.ejectArmed ? 0.75 : 0.95
+      scale: root.dragActive ? 1.06 : 1.0
+      Behavior on scale {
+        NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+      }
+
+      TileFace {
+        id: ghostFace
+        anchors.fill: parent
+        faceKind: root.dragKind
+        faceItem: root.dragKind === "tray" ? root.trayItemById(root.dragId) : null
+        faceInfo: root.dragKind === "plugin" ? root.resolvePluginIcon(root.dragId) : null
+      }
+    }
     }
   }
 
 
   property string hoveredTileLabel: ""
+
+  function tileAtSelection(index) {
+    var tiles = bodyContent.children
+    for (var i = 0; i < tiles.length; i++) {
+      var tile = tiles[i]
+      if (tile.tileIsTray === undefined || !tile.visible) continue
+      var slot = tile.tileIsTray ? tile.index : root.trayOverflowItems.length + tile.index
+      if (slot === index) return tile
+    }
+    return null
+  }
+
+  function ensureSelectionVisible(item) {
+    if (!item || bodyFlick.contentHeight <= bodyFlick.height) return
+    var top = item.y
+    var bottom = top + item.height
+    var maxY = Math.max(0, bodyFlick.contentHeight - bodyFlick.height)
+    if (top < bodyFlick.contentY) bodyFlick.contentY = Math.max(0, top)
+    else if (bottom > bodyFlick.contentY + bodyFlick.height) bodyFlick.contentY = Math.min(maxY, bottom - bodyFlick.height)
+  }
+
+  function moveKeyboardSelection(dx, dy) {
+    if (root.trayMenuMode) {
+      var rows = menuCol.children
+      var eligible = []
+      var rowByIndex = {}
+      for (var i = 0; i < rows.length; i++) {
+        var row = rows[i]
+        if (row.index !== undefined && row.visible && !row.modelData.isSeparator && row.modelData.enabled) {
+          eligible.push(row.index)
+          rowByIndex[row.index] = row
+        }
+      }
+      if (!eligible.length) return
+      var current = eligible.indexOf(root.selectedIndex)
+      var next = current < 0 ? 0 : Math.max(0, Math.min(eligible.length - 1, current + (dy || dx)))
+      root.selectedIndex = eligible[next]
+      root.ensureSelectionVisible(rowByIndex[root.selectedIndex])
+      return
+    }
+    var count = root.denTileCount
+    if (!count) return
+    var cell = root.tileSize + root.gridSpacing
+    var cols = Math.max(1, Math.floor((bodyContent.width + root.gridSpacing) / cell))
+    var currentIndex = root.selectedIndex
+    var nextIndex = currentIndex < 0 ? 0 : Math.max(0, Math.min(count - 1, currentIndex + dx + dy * cols))
+    root.selectedIndex = nextIndex
+    var tile = root.tileAtSelection(nextIndex)
+    if (tile) {
+      root.hoveredTileLabel = tile.tileLabel
+      root.ensureSelectionVisible(tile)
+    }
+  }
+
+  function activateKeyboardSelection() {
+    if (root.trayMenuMode) {
+      var rows = menuCol.children
+      for (var i = 0; i < rows.length; i++) {
+        var row = rows[i]
+        if (row.index !== root.selectedIndex || !row.visible || row.modelData.isSeparator || !row.modelData.enabled) continue
+        if (root.menuLevelSettling) return
+        if (row.modelData.hasChildren) {
+          bodyFlick.contentY = 0
+          root.enterSubmenu(row.modelData, row.rowText)
+        } else {
+          row.modelData.triggered()
+          root.close()
+        }
+        return
+      }
+      return
+    }
+    var tile = root.tileAtSelection(root.selectedIndex)
+    if (!tile) return
+    if (tile.tileIsTray) {
+      if (tile.modelData.onlyMenu) root.openTrayMenu(tile.modelData, tile, { x: tile.width / 2, y: tile.height / 2 })
+      else tile.modelData.activate()
+    } else root.openWidget(tile.pluginId)
+  }
 
   // --- tile components ---------------------------------------------------------
 
@@ -1865,14 +2014,14 @@ BarWidget {
         ? String(root.safeFaceSource(face.faceInfo.value) || "") : ""
     }
 
-    Text {
+    OpticalGlyph {
       visible: face.faceKind === "plugin" && face.faceInfo && face.faceInfo.kind === "glyph"
-      anchors.centerIn: parent
-      textFormat: Text.PlainText
+      anchors.fill: parent
       text: face.faceInfo && face.faceInfo.kind === "glyph" ? String(face.faceInfo.value || "") : ""
       color: root.foreground
-      font.family: root.fontFamily
-      font.pixelSize: Math.round(root.tileSize * 0.56)
+      paintedSize: Style.space(18)
+      fontSize: Math.round(root.tileSize * 0.56)
+      fontFamily: root.fontFamily
     }
 
     Rectangle {
@@ -1918,12 +2067,33 @@ BarWidget {
       : (tileMouse.containsMouse
           ? Style.hoverFillFor(root.foreground, root.foreground)
           : "transparent")
-    // The dragged tile gets a soft border; the slot it would land in gets a
-    // bright accent ring.
-    border.width: root.dragActive && (root.dragId === key || root.reorderTargetKey === key) ? 1.5 : 0
+    Behavior on color { ColorAnimation { duration: Style.duration(100) } }
+    scale: tileMouse.pressed && !root.dragActive ? 0.92 : 1.0
+    Behavior on scale { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
+    border.width: root.dragActive && root.dragId === key ? 1.5 : 0
     border.color: Commons.Color.accent
 
     opacity: root.dragActive && root.dragId === key ? 0.45 : 1.0
+
+    Rectangle {
+      anchors.fill: parent
+      radius: tile.radius
+      color: "transparent"
+      border.width: 1.5
+      border.color: Commons.Color.accent
+      visible: !root.trayMenuMode && root.selectedIndex === (tile.tileIsTray ? tile.index : root.trayOverflowItems.length + tile.index)
+      z: 2
+    }
+
+    Rectangle {
+      x: root.reorderAfter ? parent.width - width : 0
+      width: 2
+      height: parent.height
+      radius: 1
+      color: Commons.Color.accent
+      visible: root.dragActive && root.reorderTargetKey === tile.key
+      z: 3
+    }
 
     TileFace {
       anchors.fill: parent
@@ -1944,7 +2114,10 @@ BarWidget {
       property real pressY: 0
       property bool moved: false
 
-      onEntered: root.hoveredTileLabel = tile.tileLabel
+      onEntered: {
+        root.selectedIndex = -1
+        root.hoveredTileLabel = tile.tileLabel
+      }
       onExited: if (root.hoveredTileLabel === tile.tileLabel) root.hoveredTileLabel = ""
 
       onPressed: function(mouse) {
@@ -2061,12 +2234,34 @@ BarWidget {
 
   property var activeTrayItem: null
   property bool trayMenuMode: false
+  onTrayMenuModeChanged: {
+    root.selectedIndex = -1
+    root.hoveredTileLabel = ""
+  }
   property var submenuStack: []
   readonly property int submenuDepth: submenuStack.length
   readonly property string currentTitle: submenuDepth > 0 ? submenuStack[submenuDepth - 1].title : ""
   readonly property var currentChildren: submenuDepth > 0
     ? submenuStack[submenuDepth - 1].opener.children
     : trayMenuOpener.children
+  readonly property bool trayMenuHasChecks: {
+    var ch = root.currentChildren
+    var vals = ch && ch.values ? ch.values : ch
+    if (!vals || !vals.length) return false
+    for (var i = 0; i < vals.length; i++) {
+      if (vals[i] && !vals[i].isSeparator && vals[i].buttonType !== QsMenuButtonType.None) return true
+    }
+    return false
+  }
+  readonly property bool trayMenuHasIcons: {
+    var ch = root.currentChildren
+    var vals = ch && ch.values ? ch.values : ch
+    if (!vals || !vals.length) return false
+    for (var i = 0; i < vals.length; i++) {
+      if (vals[i] && !vals[i].isSeparator && String(vals[i].icon || "") !== "") return true
+    }
+    return false
+  }
 
   readonly property string activeTrayName: activeTrayItem ? root.trayItemName(activeTrayItem) : ""
 
@@ -2084,6 +2279,7 @@ BarWidget {
   }
 
   function settleMenuLevel() {
+    root.selectedIndex = -1
     menuLevelSettling = true
     menuLevelSettleTimer.restart()
   }
@@ -2157,7 +2353,7 @@ BarWidget {
     required property var modelData
     required property int index
     width: menuCol.width
-    implicitHeight: modelData.isSeparator ? Style.space(11) : Style.space(30)
+    implicitHeight: modelData.isSeparator ? Style.space(9) : Style.space(26)
     opacity: modelData.enabled ? 1.0 : 0.45
 
     readonly property string rowText: String(modelData.text || "")
@@ -2173,32 +2369,34 @@ BarWidget {
     Rectangle {
       visible: menuRow.modelData.isSeparator
       anchors.left: parent.left
-      anchors.leftMargin: Style.space(10)
+      anchors.leftMargin: Style.space(8)
       anchors.right: parent.right
-      anchors.rightMargin: Style.space(10)
+      anchors.rightMargin: Style.space(8)
       anchors.verticalCenter: parent.verticalCenter
       height: 1
       color: Commons.Color.popups.border
-      opacity: 0.45
+      opacity: 0.40
     }
 
     Rectangle {
       visible: !menuRow.modelData.isSeparator
       anchors.fill: parent
-      radius: Math.max(2, Style.cornerRadius)
-      color: menuRowMouse.containsMouse && menuRow.modelData.enabled ? Style.hoverFillFor(root.foreground, root.foreground) : "transparent"
+      radius: Math.max(3, Style.cornerRadius)
+      color: (menuRowMouse.containsMouse || (root.trayMenuMode && root.selectedIndex === menuRow.index)) && menuRow.modelData.enabled ? Style.hoverFillFor(root.foreground, root.foreground) : "transparent"
+      Behavior on color { ColorAnimation { duration: Style.duration(80) } }
     }
 
     Text {
-      visible: !menuRow.modelData.isSeparator && menuRow.modelData.buttonType !== QsMenuButtonType.None
+      visible: !menuRow.modelData.isSeparator && root.trayMenuHasChecks && menuRow.modelData.buttonType !== QsMenuButtonType.None
       anchors.verticalCenter: parent.verticalCenter
       anchors.left: parent.left
-      width: Style.space(22)
+      anchors.leftMargin: Style.space(4)
+      width: Style.space(18)
       horizontalAlignment: Text.AlignHCenter
       text: menuRow.modelData.checkState === Qt.Checked ? "\uf00c" : ""
       color: root.foreground
       font.family: root.fontFamily
-      font.pixelSize: Style.font.bodySmall
+      font.pixelSize: Style.font.caption
     }
 
     Image {
@@ -2206,9 +2404,9 @@ BarWidget {
       visible: !menuRow.modelData.isSeparator && String(menuRow.modelData.icon || "") !== ""
       anchors.verticalCenter: parent.verticalCenter
       anchors.left: parent.left
-      anchors.leftMargin: Style.space(24)
-      width: Style.space(16)
-      height: Style.space(16)
+      anchors.leftMargin: root.trayMenuHasChecks ? Style.space(24) : Style.space(6)
+      width: Style.space(14)
+      height: Style.space(14)
       fillMode: Image.PreserveAspectFit
       sourceSize.width: width * Screen.devicePixelRatio
       sourceSize.height: height * Screen.devicePixelRatio
@@ -2219,9 +2417,9 @@ BarWidget {
       visible: !menuRow.modelData.isSeparator
       anchors.verticalCenter: parent.verticalCenter
       anchors.left: parent.left
-      anchors.leftMargin: menuEntryIcon.visible ? Style.space(46) : Style.space(28)
-      anchors.right: submenuGlyph.left
-      anchors.rightMargin: Style.space(8)
+      anchors.leftMargin: (root.trayMenuHasChecks ? Style.space(24) : Style.space(6)) + (root.trayMenuHasIcons ? Style.space(20) : 0)
+      anchors.right: submenuGlyph.visible ? submenuGlyph.left : parent.right
+      anchors.rightMargin: Style.space(6)
       textFormat: Text.PlainText
       text: menuRow.rowText
       color: root.foreground
@@ -2248,6 +2446,7 @@ BarWidget {
       hoverEnabled: true
       enabled: !menuRow.modelData.isSeparator && menuRow.modelData.enabled
       cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+      onEntered: root.selectedIndex = -1
       onClicked: {
         if (root.menuLevelSettling) return
         if (menuRow.modelData.hasChildren) {
@@ -2435,24 +2634,25 @@ BarWidget {
   // drawer can mount it. Never moves a widget off the bar by itself.
   function syncHiddenFromLayout() {
     var configured = root.configuredIds
+    var missing = []
     for (var i = 0; i < configured.length; i++) {
-      root.ensureConfiguredEnabled(configured[i])
+      var key = String(configured[i] || "")
+      if (key && !root.layoutHasId(key) && !root.pluginsHasId(key)) missing.push(key)
     }
-  }
-
-  function ensureConfiguredEnabled(key) {
+    if (!missing.length) return
     var shell = root.hostBar && root.hostBar.shell
     if (!shell || !shell.shellConfig) return
-    if (root.layoutHasId(key)) return
-    if (root.pluginsHasId(key)) return
     root.mutateConfig(function(c) {
       if (!c) return
       if (!Array.isArray(c.plugins)) c.plugins = []
-      var exists = false
-      for (var k = 0; k < c.plugins.length; k++) {
-        if (c.plugins[k] && DenModel.entryId(c.plugins[k]) === key) { exists = true; break }
+      for (var i = 0; i < missing.length; i++) {
+        var key = missing[i]
+        var exists = false
+        for (var k = 0; k < c.plugins.length; k++) {
+          if (c.plugins[k] && DenModel.entryId(c.plugins[k]) === key) { exists = true; break }
+        }
+        if (!exists) c.plugins.push({ id: key })
       }
-      if (!exists) c.plugins.push({ id: key })
     })
   }
 
@@ -2472,6 +2672,7 @@ BarWidget {
   }
 
   Component.onCompleted: {
+    root.syncHiddenSlots()
     root.syncHiddenFromLayout()
     reconcileTrayTimer.restart()
   }
