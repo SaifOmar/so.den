@@ -1366,7 +1366,29 @@ BarWidget {
     required property var modelData
     property var ownedBarApi: null
     readonly property string widgetId: String(modelData || "")
-    readonly property var component: root.registryWidgets[widgetId] ? root.registryWidgets[widgetId].component : null
+    readonly property var registryEntry: root.registryWidgets[widgetId] || null
+    readonly property var component: registryEntry ? registryEntry.component : null
+    readonly property string entryUrl: {
+      if (component || !registryEntry) return ""
+      var reg = root.hostBar && root.hostBar.shell && root.hostBar.shell.pluginRegistry
+      var manifest = root.pluginManifest(widgetId)
+      return reg && manifest ? String(reg.entryPointUrl(manifest, "barWidget") || "") : ""
+    }
+
+    function syncLoader() {
+      if (slot.component) {
+        if (loader.sourceComponent !== slot.component) loader.sourceComponent = slot.component
+      } else if (slot.entryUrl) {
+        if (String(loader.source) !== slot.entryUrl) loader.source = slot.entryUrl
+      } else {
+        loader.sourceComponent = null
+        loader.source = ""
+      }
+    }
+
+    onComponentChanged: syncLoader()
+    onEntryUrlChanged: syncLoader()
+    Component.onCompleted: syncLoader()
 
     implicitWidth: loader.item ? loader.item.implicitWidth : button.implicitWidth
     implicitHeight: loader.item ? loader.item.implicitHeight : button.implicitHeight
@@ -1374,7 +1396,6 @@ BarWidget {
     Loader {
       id: loader
       anchors.fill: parent
-      sourceComponent: slot.component
       onItemChanged: {
         if (!item) {
           root.unregisterMounted(slot.widgetId)

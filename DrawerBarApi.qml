@@ -18,7 +18,6 @@ PluginBarApi {
   _targetBelongsToWindow: (target, window) => host.targetBelongsToWindow(target, window)
   _moduleWidgets: requestedId => requestedId === moduleName && widget ? [widget] : []
   _run: command => host.run(command)
-  _setCenterHoverRevealSuppressed: value => { host.centerHoverRevealSuppressed = !!value }
 
   // bindPluginBarApi installs reactive scalar bindings. Since this facade
   // is outside the host cache, mirror the object snapshots explicitly too.
